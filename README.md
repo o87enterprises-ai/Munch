@@ -8,112 +8,110 @@ app_port: 8000
 pinned: false
 ---
 
-# 🧲 Munch - Dating AI Assistant
+# Munch — AI Dating Keyboard
 
-A cloud-powered AI assistant that provides dating advice and psychology-based messaging strategies, trained on curated YouTube content about attraction and social dynamics.
+An Android custom keyboard that lives inside your dating and messaging apps, giving you real-time coaching, drafted replies, and a reply timer — without ever leaving your conversation.
 
-## ✨ Features
-- **Psychology-Based Advice**: Uses principles from dark psychology, attraction theory, and social dynamics. 
-- **Interest Analysis**: Analyzes message patterns to gauge her interest level.
-- **Premium Openers**: Generates unforgettable opening lines tailored to her profile.
-- **YouTube Knowledge Base**: Context from specialized dating/psychology channels.
-- **CORS Enabled**: Cross-origin resource sharing for web applications
+## How It Works
 
-## 🚀 Quick Start
+1. Install the Munch keyboard APK
+2. Run the setup wizard — connect your free Groq and Gemini API keys (takes ~4 minutes)
+3. Open any dating or messaging app
+4. Tap **Analyze** on the keyboard → Munch reads the conversation and shows a floating panel with:
+   - Chemistry score + interest level
+   - 3 AI-drafted replies to tap-insert
+   - Recommended wait time + reply timer lockout
+   - Coaching tip specific to this conversation
+5. Over time Munch tracks what works, grades your texting, and coaches you to improve
 
-### Prerequisites
-- Python 3.12+
+## Features
 
-### Installation
-1. **Clone & Setup**:
-   ```bash
-   git clone https://github.com/truegleai/dating-ai-assistant.git
-   cd dating-ai-assistant
-   python3.12 -m venv venv
-   source venv/bin/activate
-   pip install -r requirements.txt
-   ```
+- **On-screen overlay** — advice floats above your app, nothing to switch between
+- **Reply timer** — keyboard locks the send button during your cooldown; long-press to override
+- **Draft + schedule** — save a reply and get notified when it's time to send
+- **Pattern tracking** — Munch learns what opener styles, reply speeds, and message lengths work for you
+- **Overall grade** — A–F score with strengths and improvement areas
+- **Weekly coaching tip** — based on your actual patterns, not generic advice
+- **BYOK (Bring Your Own Key)** — your free Groq + Gemini keys power everything; zero inference cost
 
-2. **Configure API Keys**:
-   Copy the example config and add your API keys:
-   ```bash
-   cp config/config.yaml.example config/config.yaml
-   # Edit config/config.yaml with your API keys
-   ```
+## Free API Keys Setup
 
-3. **Start the Application**:
-   ```bash
-   source .env
-   uvicorn app:app --reload --port 8000
-   ```
+Munch uses your own free API keys — no subscription required for core features:
 
-## 🛠️ Scripts Overview
+| Provider | Purpose | Free Tier | Link |
+|---|---|---|---|
+| Groq | Reply drafting + analysis | 14,400 req/day | groq.com |
+| Google Gemini | Screenshot reading (vision) | 1,500 req/day | aistudio.google.com |
 
-- `test_app.py`: Comprehensive test suite
+The in-app setup wizard walks you through getting both keys in about 4 minutes.
 
-## 🧪 Testing
+## Architecture
 
-Run the test suite to verify all functionality:
-```bash
-python3 test_app.py
+```
+Android Keyboard (IME)
+  → Screenshot → Gemini (your key) → extract messages
+  → Messages → Groq (your key) → analysis + replies
+  → Results → floating overlay panel
+
+Cloudflare Workers + D1 (optional sync)
+  → Account → grade history → cross-device restore
 ```
 
-## 🔧 Configuration
+All LLM calls go directly from your device to Groq/Gemini using your keys. The Munch backend only stores anonymized session summaries for grade tracking — it never sees your messages.
 
-The application uses `config/config.yaml` for all settings:
-- `app.host`: Host address (default: "0.0.0.0")
-- `app.port`: Port number (default: 5000)
-- `ollama.cloud_model`: AI model to use
-- `ollama.api_key`: Ollama Cloud API key
-- `youtube.api_key`: YouTube Data API key
+## Project Structure
 
-## 🌍 CORS Configuration
+```
+workers/munch-api/          — Cloudflare Worker API (auth, sessions, analytics)
+  src/
+    index.ts                — Hono router + CORS
+    auth.ts                 — JWT register/login/refresh
+    sessions.ts             — session sync
+    outcomes.ts             — outcome recording
+    analytics.ts            — grade algorithm + patterns + coaching tip
+    profile.ts              — user preferences
+    db.ts                   — D1 typed query helpers
+  schema.sql                — D1 database schema
+  wrangler.toml
 
-The application is configured to accept cross-origin requests from any domain:
-```python
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # Allows all origins
-    allow_credentials=True,
-    allow_methods=["*"],  # Allows all methods
-    allow_headers=["*"],  # Allows all headers
-)
+android/                    — Android app + keyboard (Kotlin + Jetpack Compose)
+  app/src/main/java/com/munch/app/
+    keyboard/               — IME service + keyboard UI + timer
+    overlay/                — WindowManager floating panel
+    ai/                     — LLM pipeline (Gemini extract → Groq analyze)
+    scheduler/              — AlarmManager + QStash reply scheduling
+    analytics/              — pattern tracking + grade calculator + coaching
+    ui/                     — onboarding wizard, dashboard, history, settings
+    data/                   — Room DB, Retrofit clients, repositories, Keystore
+
+landing/                    — Cloudflare Pages APK download site
+
+docs/superpowers/
+  specs/                    — architecture design doc
+  plans/                    — 4-part implementation plan
 ```
 
-This enables remote web applications to access the API without CORS errors.
+## Implementation Plans
 
-## 📡 API Endpoints
+Build in this order:
 
-- `GET /`: Web UI
-- `GET /api`: API documentation
-- `GET /health`: Health check
-- `POST /advice`: Get dating advice
-- `POST /analyze`: Analyze interest level
-- `POST /opener`: Generate premium opener
-- `GET /docs`: Interactive API documentation
+| Plan | Builds | File |
+|---|---|---|
+| Plan 1 | Cloudflare backend | `docs/superpowers/plans/2026-12-07-munch-plan-1-cloudflare-backend.md` |
+| Plan 2 | Android core + BYOK wizard | `docs/superpowers/plans/2026-12-07-munch-plan-2-android-core.md` |
+| Plan 3 | Keyboard + overlay + AI pipeline | `docs/superpowers/plans/2026-12-07-munch-plan-3-keyboard-overlay.md` |
+| Plan 4 | Pattern tracking + grade + coaching | `docs/superpowers/plans/2026-12-07-munch-plan-4-patterns-grade.md` |
 
-## 🤖 AI Models
+## Deployment
 
-Set `GROQ_API_KEY` in your `.env` to use Groq (recommended). Falls back to Ollama if not set.
+**Backend:** `wrangler deploy` from `workers/munch-api/`
 
-## 🚀 Deployment
+**Android:** `./gradlew assembleRelease` from `android/` → sign APK → upload to Cloudflare R2 → link from landing page
 
-For production deployment:
-1. Use a reverse proxy (nginx/Apache) with SSL
-2. Configure proper domain and SSL certificates
+**Landing page:** `wrangler pages deploy landing/`
 
-## 📚 Documentation
+## Documentation
 
-- `MUNCH_GUIDE.md`: Complete user guide
-- `QUICK_START.md`: Quick reference
-- `DEPLOYMENT_SUMMARY.md`: Full deployment details
-
-## 🐛 Troubleshooting
-
-- **Port in use**: `lsof -ti:5000 | xargs kill -9`
-- **Check status**: `curl http://localhost:5000/health`
-- **View logs**: `tail -f /tmp/munch_app.log`
-
-## 📞 Support
-
-For issues or questions, check the documentation files or contact the development team.
+- `docs/superpowers/specs/2026-12-07-munch-keyboard-architecture-design.md` — full architecture
+- `QUICKSTART.md` — developer quickstart
+- `HANDOFF.md` — phase 2 roadmap (profit model + marketing)

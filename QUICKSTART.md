@@ -1,239 +1,141 @@
-# Munch AI Dating Assistant - Quickstart Guide
+# Munch — Developer Quickstart
+
+## What This Is
+
+Munch is an Android custom keyboard + Cloudflare Workers backend. The keyboard lives inside dating and messaging apps, giving real-time AI coaching via a floating overlay. All LLM inference is BYOK (user's own free Groq + Gemini keys).
+
+---
 
 ## Prerequisites
 
-- **Python 3.12+**
-- **Ollama Desktop App** (with cloud models enabled)
-- **macOS/Linux** (Windows with WSL)
+- Node.js 18+ and npm
+- Wrangler v3 (`npm install -g wrangler`)
+- Android Studio (Hedgehog or later)
+- A Cloudflare account (free tier)
+- A Groq API key (free at groq.com)
+- A Google AI Studio API key (free at aistudio.google.com)
 
 ---
 
-## 1. Quick Setup (5 minutes)
-
-### Clone & Install
+## 1. Backend Setup (Cloudflare Worker)
 
 ```bash
-cd /Users/ducke.duck_1/dating-ai-assistant
+cd workers/munch-api
+npm install
 
-# Create virtual environment
-python -m venv venv
-source venv/bin/activate
+# Create D1 database
+wrangler d1 create munch-db
+# Copy the returned database_id into wrangler.toml
 
-# Install dependencies
-pip install -r requirements.txt
+# Create KV namespace
+wrangler kv namespace create munch-sessions
+# Copy the returned id into wrangler.toml
+
+# Apply schema
+wrangler d1 execute munch-db --local --file=schema.sql  # local dev
+wrangler d1 execute munch-db --file=schema.sql           # production
+
+# Set JWT secret
+wrangler secret put JWT_SECRET
+
+# Run locally
+wrangler dev
+
+# Deploy
+wrangler deploy
 ```
 
-### Configure Ollama
-
-Make sure Ollama Desktop is running, then verify your models:
-
+**Test it:**
 ```bash
-ollama list
-```
-
-You should see cloud models like:
-- `deepseek-v3.1:671b-cloud` (primary - best for conversations)
-- `gemini-3-flash-preview:cloud` (fallback + vision for screenshots)
-
-If you need to pull them:
-```bash
-ollama run deepseek-v3.1:671b-cloud "hi"
-ollama run gemini-3-flash-preview:cloud "hi"
-```
-
-### Start the App
-
-```bash
-python app.py
-```
-
-You'll see:
-```
-✅ Assistant initialized with Ollama Desktop (Cloud Models)
-   Primary: deepseek-v3.1:671b-cloud
-   🔗 Connected! Using: deepseek-v3.1:671b-cloud
-🚀 LAUNCHING MUNCH - AI DATING ASSISTANT
+curl -X POST https://munch-api.<account>.workers.dev/api/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"email":"test@munch.dev","password":"testpass123"}'
+# Expected: { "success": true, "access_token": "...", "refresh_token": "..." }
 ```
 
 ---
 
-## 2. Access the App
-
-- **Web UI**: http://localhost:5000
-- **API Docs**: http://localhost:5000/docs
-
----
-
-## 3. Using the Web Interface
-
-### Main Screen
-
-1. **Paste messages** or **upload a screenshot** of your conversation
-2. **Select response type** (Dating App, Text, DMs, etc.)
-3. Click **"Analyze & Get Suggestion"**
-4. Get AI-powered reply suggestions
-
-### Sidebar Menu (☰ hamburger icon)
-
-- **Chemistry Score** - Circular progress showing overall performance
-- **Success/Failure Stats** - Track your wins and losses
-- **AI Tip** - Personalized advice based on your conversations
-- **Conversation History** - All your tracked conversations with status:
-  - ✓ Success
-  - ⏳ Stalled
-  - 👻 Ghosted
-
-### Creating Conversations
-
-1. Open sidebar → Click **"+ New Conversation"**
-2. Name it (e.g., "Sarah - Tinder")
-3. Select the platform type
-4. Now all messages you analyze will be saved to this conversation
-
----
-
-## 4. API Endpoints
-
-### Quick Analysis (no account needed)
+## 2. Android Setup
 
 ```bash
-# Get dating advice
-curl -X POST http://localhost:5000/advice \
-  -H "Content-Type: application/json" \
-  -d '{"text": "She takes 2 days to reply. What should I do?"}'
+cd android
 
-# Analyze interest level
-curl -X POST http://localhost:5000/analyze \
-  -H "Content-Type: application/json" \
-  -d '{"messages": [{"sender": "woman", "text": "haha that's funny 😂"}]}'
+# Copy your backend URL to local.properties
+echo 'BACKEND_BASE_URL=https://munch-api.<account>.workers.dev' >> local.properties
 
-# Generate opener
-curl -X POST http://localhost:5000/opener \
-  -H "Content-Type: application/json" \
-  -d '{"profile_context": "She loves hiking and has a dog", "platform": "tinder"}'
+# Build debug APK
+./gradlew assembleDebug
+
+# Install on connected device/emulator
+adb install app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### Full Conversation Tracking
-
+**Run tests:**
 ```bash
-# Create user
-curl -X POST http://localhost:5000/api/users \
-  -H "Content-Type: application/json" \
-  -d '{"email": "me@example.com"}'
-
-# Create conversation
-curl -X POST http://localhost:5000/api/conversations \
-  -H "Content-Type: application/json" \
-  -d '{"user_id": 1, "name": "Sarah", "response_type": "Dating App"}'
-
-# Add messages
-curl -X POST http://localhost:5000/api/conversations/1/messages \
-  -H "Content-Type: application/json" \
-  -d '{"role": "user", "content": "Hey! Love your hiking pics"}'
-
-# Get AI suggestion
-curl -X POST http://localhost:5000/api/ai/suggest \
-  -H "Content-Type: application/json" \
-  -d '{"conversation_id": 1}'
-
-# Analyze conversation
-curl -X POST http://localhost:5000/api/conversations/1/analyze
+./gradlew test          # unit tests
+./gradlew connectedTest # instrumented tests (device required)
 ```
 
 ---
 
-## 5. Docker Deployment
+## 3. First Run Flow
 
-```bash
-# Start with Docker Compose
-docker compose up -d
+1. App launches → **Onboarding Wizard**
+2. Step 1: Paste Groq API key → validated live
+3. Step 2: Paste Gemini API key → validated live
+4. Step 3: Enable Power Mode (optional — Accessibility Service)
+5. Step 4: Enable Munch keyboard in Android Settings
+6. Done → **Dashboard**
 
-# View logs
-docker compose logs -f munch-ai
-
-# Stop
-docker compose down
-```
-
-Access at http://localhost:8000
+Open any messaging app, tap a text field, switch to Munch keyboard, tap **🔍 Analyze**.
 
 ---
 
-## 6. Environment Variables
+## 4. Key Configuration
 
-Create a `.env` file for production:
+| Setting | Where |
+|---|---|
+| Backend URL | `android/local.properties` → `BACKEND_BASE_URL` |
+| JWT secret | Cloudflare secret → `wrangler secret put JWT_SECRET` |
+| Groq key | User-provided in app onboarding |
+| Gemini key | User-provided in app onboarding |
 
-```env
-# Required for cloud models (if using Ollama cloud API)
-OLLAMA_API_KEY=your_key_here
+---
 
-# JWT Authentication
-JWT_SECRET_KEY=your-super-secret-key-change-this
-JWT_ACCESS_TOKEN_EXPIRE_MINUTES=30
+## 5. Project Structure
 
-# Optional: Error tracking
-SENTRY_DSN=https://xxx@sentry.io/xxx
-
-# Optional: Redis caching
-REDIS_URL=redis://localhost:6379/0
 ```
+workers/munch-api/      Cloudflare Worker backend
+android/                Android app + keyboard
+landing/                Cloudflare Pages APK download site
+docs/superpowers/
+  specs/                Architecture design doc
+  plans/                4-part implementation plan (Plan 1–4)
+```
+
+---
+
+## 6. Implementation Plans
+
+The full build is broken into 4 sequential plans — each produces working, testable software:
+
+| Plan | File |
+|---|---|
+| 1 — Cloudflare backend | `docs/superpowers/plans/2026-12-07-munch-plan-1-cloudflare-backend.md` |
+| 2 — Android core + BYOK wizard | `docs/superpowers/plans/2026-12-07-munch-plan-2-android-core.md` |
+| 3 — Keyboard + overlay + AI pipeline | `docs/superpowers/plans/2026-12-07-munch-plan-3-keyboard-overlay.md` |
+| 4 — Pattern tracking + grade + coaching | `docs/superpowers/plans/2026-12-07-munch-plan-4-patterns-grade.md` |
 
 ---
 
 ## 7. Troubleshooting
 
-### "Can't connect to AI brain"
-```bash
-# Check Ollama is running
-ollama list
+**Worker 401 on all routes** — JWT_SECRET not set. Run `wrangler secret put JWT_SECRET`.
 
-# Test model directly
-curl http://localhost:11434/api/chat -d '{
-  "model": "deepseek-v3.1:671b-cloud",
-  "messages": [{"role": "user", "content": "hi"}],
-  "stream": false
-}'
-```
+**Analyze does nothing** — Screenshot permission not granted. Tap Analyze, accept the MediaProjection permission dialog.
 
-### Image upload not working
-- Make sure `gemini-3-flash-preview:cloud` is available (it has vision)
-- Check terminal for "Trying vision model:" debug output
+**Overlay doesn't appear** — `SYSTEM_ALERT_WINDOW` not granted. App will redirect to Settings → Display over other apps.
 
-### Slow responses
-- Cloud models can take 10-30 seconds
-- Check your internet connection
-- Try a faster fallback model
+**Gemini quota exceeded** — Tap Analyze → paste mode appears in keyboard. Paste conversation manually using `Her: ... / You: ...` format.
 
----
-
-## 8. File Structure
-
-```
-dating-ai-assistant/
-├── app.py                 # Main FastAPI application
-├── config/
-│   └── config.yaml        # Model & app configuration
-├── database/
-│   ├── models.py          # SQLAlchemy models
-│   └── database.py        # DB connection
-├── services/
-│   ├── analysis_service.py    # Conversation analysis
-│   ├── auth_service.py        # JWT authentication
-│   ├── cache_service.py       # Redis caching
-│   ├── database_service.py    # CRUD operations
-│   └── image_service.py       # Screenshot OCR
-├── web_interface/
-│   ├── index.html         # Main UI
-│   ├── style.css          # Styling
-│   └── app.js             # Frontend logic
-├── requirements.txt       # Python dependencies
-└── docker-compose.yml     # Container deployment
-```
-
----
-
-## Need Help?
-
-- **API Documentation**: http://localhost:5000/docs
-- **Health Check**: http://localhost:5000/health
-- **GitHub Issues**: Report bugs and feature requests
+**Grade shows "Keep going"** — Need 3+ recorded outcomes. After each analyze session, use the "How'd it go?" sheet to log an outcome.
