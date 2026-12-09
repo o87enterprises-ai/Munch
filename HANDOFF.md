@@ -1,121 +1,70 @@
 # Munch — Phase 2 Handoff: Profit Model & Marketing Strategy
 
-**Date:** 2026-12-07  
-**Status:** Architecture + implementation plans complete. Phase 1 (build) in progress. This doc covers Phase 2 planning.
+**Date:** 2026-12-08  
+**Status:** Tiers revised, spec and plans updated, **Android build started** in `android/` (clipboard version). Debug APK builds; core tests pass. Not yet tested on a device or with a real Groq key.
 
 ---
 
 ## Where We Are
 
-Phase 1 deliverables are fully designed and planned:
-- Cloudflare Workers backend (auth, sessions, analytics, grade) — Plan 1
-- Android app + BYOK onboarding wizard — Plan 2
-- Custom keyboard + overlay + AI pipeline — Plan 3
-- Pattern tracking + grade + coaching — Plan 4
+The keyboard product lives in `android/` (`core` = rules and Groq client, `app` = keyboard and setup screen). The rest of the repo is the old FastAPI web app.
 
-The app is free, keyboard-first, BYOK, and ships on Android. The free tier works indefinitely on Groq + Gemini free quotas.
+Build: `cd android; .\gradlew.bat :core:test :app:assembleDebug`  
+APK: `android/app/build/outputs/apk/debug/app-debug.apk`
+
+**Works in code:** keyboard, clipboard Analyze, tier limits and history, Pro suggestion, Premium+ lockout, exit advice, bad boy openers, outcomes and score, Unlimited tone profile.
+
+Reply wait = her reply time + 10%. Original logo and colors are in the app. A confirmed date unlocks Date Night Dash (original game; the earlier Pac-Man-style one was not found in this repo).
+
+**Before publishing:** `web_interface/logo.png` shows a character very close to Ms. Pac-Man (Bandai Namco). It risks a Play takedown or legal claim; get an original mascot.
+
+**Still to do:** full device test, testing screen reading (opt-in accessibility service, built) in each app, Play accessibility declaration, history screen, pattern breakdown, guided key wizard, billing (release builds are Free until then), landing page, app icon.
+
+Text model is Groq `openai/gpt-oss-120b`; the old `llama-3.3-70b-versatile` was shut down 2026-08-16.
 
 ---
 
 ## Phase 2: Profit Model
 
-The goal is to monetize without breaking the core value proposition (free, private, keyboard-first). The model that fits this product is **freemium with a hard free tier** — the free experience is real and useful, premium removes friction and unlocks power features.
+Generous free tier, very low paid entry point. BYOK on every tier, so inference costs the builder nothing.
 
-### Tier Structure (to finalize pricing in discussion)
+| | Free | Pro | Premium | Unlimited |
+|---|---|---|---|---|
+| Price (assumed monthly) | $0 | $0.99 | $9.99 | $19.99 |
+| Analyzes per day | 3 | 10 | Unlimited | Unlimited |
+| History | None | 3 days | 7 days | Unlimited |
+| Account-wide score + guidance | No | No | Yes | Yes |
+| Reply lockout | None | Suggestion only | Full timer with bypass | Full timer with bypass |
+| Exit advice (when to walk away) | No | No | Yes | Yes |
+| Reads the whole thread (auto-scroll) | No | No | Yes | Yes |
+| Ask the coach follow-ups, per thread | No | No | 3 | Unlimited |
+| Bad boy openers | No | No | Yes | Yes |
+| Per-conversation tone building | No | No | No | Yes |
 
----
+**Keyboard features, all tiers:** sticky shift (one letter) with caps lock on a double tap, swipe typing, word suggestions (completions and next word, learned on the device, off in password/email/URL fields), voice to text (system speech screen, no mic permission), and 10 masculine emojis (💪 😎 😏 🔥 👊 🤙 🏋️ 🍺 🦁 🏆).
 
-#### Free Tier — Always Free
+**Tones, Pro and up (not Free):** Mysterious, Bad Boy, Pretty Boy, Comedian, Playful, Hard to Get ("Mr. Get Money"). Picked with the 🎭 button on the keyboard; shapes the drafted replies and openers. Separate from Unlimited's per-conversation tone profile.
 
-**Who it's for:** New users, casual use, guys who want to try it before paying.
+- **Free:** every analyze is a fresh agent with zero history. No conversation data saved.
+- **Suggestion (Pro):** warns against over-engaging; never blocks.
+- **Lockout (Premium, Unlimited):** timer blocks over-engaging; the user can bypass it.
+- **Unlimited tone building:** analyzes each conversation and its history, learns what she responds to and dislikes, adjusts tone per conversation. A 24/7 wingman: protects the user from messing up before the date and helps keep his masculine frame after it.
 
-**What's included:**
-- Full keyboard + overlay (the core product)
-- Up to **5 Analyze sessions per day** (enforced client-side, backed by D1 counter)
-- Reply timer with lockout
-- Draft + tap-to-insert replies
-- Basic interest score
-- Last 7 days of session history
-- **Grade unlocked after 10 sessions** (not 3)
-- 1 coaching tip per week
+### Data Rule: Client-Side First
 
-**What's not included:**
-- Unlimited analyzes
-- Scheduled replies (notification scheduling)
-- Pattern tracking breakdown screen
-- Grade dashboard with strengths/improvements
-- Custom system prompts
-- Cloud sync / multi-device
+Store on the device whenever possible, to avoid database charges.
 
-**BYOK remains free on all tiers** — users always bring their own keys. This is a feature, not a limitation.
+- History, outcomes, score and tone profiles live in app-private files on the device.
+- Score and guidance are computed on the device.
+- The daily analyze counter is local. Reinstalling or clearing data resets it; accepted, since it costs us nothing.
+- Backup is off: history contains other people's messages.
+- No sync, no D1 history tables.
 
----
+There is no backend. Entitlements come from Google Play Billing (via RevenueCat) without our own accounts.
 
-#### Pro — *[Price TBD]*
+### Platform Limit: Lockout
 
-**Who it's for:** Regular users, guys actively dating on 1–3 apps.
-
-**What's added over Free:**
-- **Unlimited Analyze sessions**
-- **Scheduled replies** (AlarmManager + QStash)
-- **Full pattern tracking** breakdown screen
-- **Grade dashboard** (unlocks after 3 sessions instead of 10)
-- **Weekly coaching tip** (instead of monthly)
-- **14 days history**
-- Cloud sync (single device restore)
-
-**Suggested price range to discuss:** $4.99–$7.99/month or $39–$49/year
-
----
-
-#### Premium — *[Price TBD]*
-
-**Who it's for:** Power users, guys on multiple apps, guys who want the full coaching experience.
-
-**What's added over Pro:**
-- **Unlimited history**
-- **Custom system prompts** (edit the AI persona, scoring rubric, draft style)
-- **Multi-device sync** (up to 3 devices)
-- **Advanced analytics** — weekly trend charts, best day/time to reply, app-by-app breakdown
-- **Opener generator** tab in keyboard (cold approach, not reply mode)
-- **Priority coaching tips** (daily instead of weekly)
-- **Early access** to new features
-
-**Suggested price range to discuss:** $9.99–$14.99/month or $79–$99/year
-
----
-
-#### Unlimited — *[Price TBD]*
-
-**Who it's for:** Heavy users, dating coaches, resellers, guys who want zero limits and to support the product.
-
-**What's added over Premium:**
-- **Unlimited devices**
-- **White-label keyboard** (custom name, color, icon — for coaches selling to clients)
-- **Bulk session export** (CSV/JSON)
-- **API access** to their own analytics data
-- **Lifetime deal option** (one-time purchase, discussed separately)
-- Direct support
-
-**Suggested price range to discuss:** $19.99–$24.99/month or $149–$199/year
-
----
-
-### Enforcement Architecture
-
-Tier enforcement is **backend-enforced, client-aware**:
-
-1. JWT token payload includes `subscription_tier: 'free' | 'pro' | 'premium' | 'unlimited'`
-2. Backend enforces: session count limits, feature flags on API responses
-3. Android app reads tier from token and shows/hides features accordingly
-4. Free tier session counter: `D1` table `daily_usage(user_id, date, analyze_count)`; Worker checks before returning analysis
-5. Payment provider (to decide): **RevenueCat** (Android in-app purchase wrapper, free up to $2.5k/month revenue) or **Stripe** (web checkout, simpler for web-first funnel)
-
----
-
-### BYOK and Paid Tiers
-
-BYOK stays free across all tiers — it's a trust and privacy signal, not a cost-saving measure to wall off. The option to use **Munch-managed keys** (we pay for inference, users don't configure anything) could be a Pro/Premium add-on at a slightly higher price point. This is worth discussing as a "zero friction" upsell for users who don't want to manage keys.
+A keyboard can disable only its own keys. It cannot disable the dating app's send button, and the user can switch keyboards. "Full lockout" means the Munch keyboard blocks input/send until the timer ends or the user bypasses it.
 
 ---
 
@@ -131,7 +80,7 @@ Not an app you open. Not a chatbot you describe situations to. It's already ther
 
 **Primary:** Men aged 20–34, actively using dating apps (Tinder, Hinge, Bumble, Instagram DMs).  
 **Secondary:** Men aged 35–45 re-entering dating after a relationship.  
-**Tertiary:** Dating coaches who want a tool to recommend or white-label.
+**Tertiary:** Dating coaches who want a tool to recommend.
 
 ### Acquisition Channels (to prioritize)
 
@@ -161,10 +110,10 @@ Not an app you open. Not a chatbot you describe situations to. It's already ther
 
 ### Retention & Viral Loop
 
-- **Grade sharing:** "I hit an A this week" card users can share to Instagram Stories
+- **Grade sharing:** "I hit an A this week" card users can share to Instagram Stories (Premium+)
 - **Streak notifications:** "🔥 5-day streak — keep it going"
-- **Weekly report:** push notification with grade change + top tip
-- **Referral:** free Pro week for both users when a friend installs via referral link
+- **Weekly report:** local notification with grade change + top tip (Premium+)
+- **Referral:** free Pro week for both users when a friend installs via referral link (needs a server or Play promo codes)
 
 ### Funnel
 
@@ -174,11 +123,11 @@ TikTok / Reddit / Word of mouth
   → APK download (Phase 1) → Play Store (Phase 2)
   → Onboarding wizard (BYOK setup, ~4 min)
   → First Analyze session (aha moment)
-  → 5-session free tier hit → upgrade prompt
-  → Pro subscription
+  → 3-per-day free limit hit → upgrade prompt
+  → $0.99 Pro
 ```
 
-### Landing Page (Cloudflare Pages — already in Plan 1)
+### Landing Page (Cloudflare Pages)
 
 Must convey the core loop in 10 seconds:
 - Hero: screen recording of overlay appearing inside Tinder
@@ -189,27 +138,22 @@ Must convey the core loop in 10 seconds:
 
 ---
 
-## Open Questions for Discussion
+## Open Questions
 
-1. **Pricing:** What are the exact price points for Pro, Premium, Unlimited? Monthly and annual.
-2. **Payment provider:** RevenueCat (in-app, simpler for Android) vs Stripe (web checkout, more control)?
-3. **Munch-managed keys add-on:** Offer as a paid upgrade so users don't need BYOK at all?
-4. **iOS:** Timeline for iOS version? Custom keyboard is severely limited on iOS — does it make sense, or is Android-only the right long-term call?
-5. **Dating coach white-label (Unlimited tier):** How much customization, and is there a separate B2B pricing track?
-6. **Lifetime deal:** One-time price option — yes or no? Good for initial cash injection, but sets expectations.
-7. **Free tier limits:** 5 analyzes/day — is that enough to show value before the paywall hits?
+1. **Billing period:** are $0.99 / $9.99 / $19.99 monthly? Annual options?
+2. **Payment + distribution:** Play Billing needs a Play Store listing; the current plan launches as a sideloaded APK. At $0.99, typical card fees (about 2.9% + $0.30) take about a third; Play's 15% takes far less.
+3. **Unassigned old features:** scheduled replies, custom system prompts, opener generator, white-label, export, lifetime deal, managed keys.
+4. **iOS:** spec lists it as a non-goal; confirm.
 
 ---
 
 ## Next Steps
 
-1. Discuss and lock in pricing for all 4 tiers
-2. Decide on payment provider (RevenueCat recommended for Android-first)
-3. Implement tier enforcement in Plan 1 backend (D1 daily counter + tier field on JWT)
-4. Add `subscription_tier` column to `users` table in schema
-5. Wire upgrade prompts into Android UI (Plan 2/3 screens)
-6. Build landing page with email capture (Plan 1 Task 8)
-7. Plan TikTok content calendar for launch
+1. Install the debug APK on a phone and test in real chat apps
+2. Screenshot reading (Plan 3, stage 2)
+3. History screen and billing (Plan 4)
+4. Landing page with email capture (Plan 1)
+5. TikTok content calendar
 
 ---
 

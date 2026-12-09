@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="screen_reader_description">Lets Munch read the chat on screen when you tap Analyze or Opener, and only then. On Premium and Unlimited, Analyze also scrolls up to read the whole thread. That text is sent to Groq using your own key to write advice.</string>
+</resources>
