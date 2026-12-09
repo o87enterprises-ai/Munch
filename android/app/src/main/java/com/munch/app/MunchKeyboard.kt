@@ -16,7 +16,9 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
 import com.munch.core.Analysis
+import com.munch.core.AutoFix
 import com.munch.core.Coach
 import com.munch.core.Entry
 import com.munch.core.Groq
@@ -27,6 +29,7 @@ import com.munch.core.MASCULINE_EMOJIS
 import com.munch.core.ReplyTimer
 import com.munch.core.Shift
 import com.munch.core.Tone
+import com.munch.core.Typing
 import com.munch.core.Words
 import com.munch.core.replyWait
 import com.munch.core.transcript
@@ -41,13 +44,33 @@ class MunchKeyboard : InputMethodService() {
     private var topBar: LinearLayout? = null
     private var shift = Shift.OFF
     private var lastShiftTap = 0L
-    private var symbols = false
     private var emojiOpen = false
     private var suggestBar: LinearLayout? = null
     private var suggestionsOff = false
 
+    /** The key area. One view for the life of the keyboard; shift and page changes only redraw it. */
+    private var keyboard: KeyboardView? = null
+
+    /** The text of Munch's own question box, updated in place so typing never rebuilds the keyboard. */
+    private var draftView: TextView? = null
+
     /** The word the last swipe typed and the other words it could have meant. */
     private var lastSwipe: Pair<String, List<String>>? = null
+
+    /** True when the space after the last word was added for him, by a swipe or a suggestion. */
+    private var autoSpaced = false
+    private var lastSpaceAt = 0L
+
+    /** When Munch last changed the text, so the system echoing that change is not mistaken for him moving the cursor. */
+    private var lastEditAt = 0L
+
+    /** The last word corrected as he typed, so one backspace can put back exactly what he typed. */
+    private class Fix(val typed: String, val fixed: String, val after: String)
+
+    private var lastFix: Fix? = null
+
+    /** A word he just undid; it is left alone this once. */
+    private var keepTyped: String? = null
     private var busy = false
     private var readingThread = false
     private var panel: View? = null
@@ -86,6 +109,14 @@ class MunchKeyboard : InputMethodService() {
         }
     }
 
+    private val refresh = Runnable { refreshSuggestions() }
+
+    /** Many edits in a row (a held backspace, fast typing) refresh the suggestion bar once, not each time. */
+    private fun scheduleSuggestions() {
+        main.removeCallbacks(refresh)
+        main.post(refresh)
+    }
+
     override fun onCreate() {
         super.onCreate()
         store = Store(this)
@@ -115,9 +146,13 @@ class MunchKeyboard : InputMethodService() {
             composing = false
             overLock = false
             val type = info?.inputType ?: 0
-            symbols = type and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_NUMBER
+            keyView().page = if (type and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_NUMBER) 1 else 0
             emojiOpen = false
             lastSwipe = null
+            lastFix = null
+            keepTyped = null
+            autoSpaced = false
+            shift = Shift.OFF
             val variation = type and InputType.TYPE_MASK_VARIATION
             // No suggestions or learning in passwords, emails, URLs, or fields that ask for none.
             suggestionsOff = type and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT ||
@@ -129,6 +164,7 @@ class MunchKeyboard : InputMethodService() {
                 variation == InputType.TYPE_TEXT_VARIATION_URI
         }
         render()
+        updateAutoCaps()
         // Words spoken in the voice screen are typed once the keyboard is back.
         Voice.pending?.let { heard ->
             Voice.pending = null
@@ -138,8 +174,19 @@ class MunchKeyboard : InputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         main.removeCallbacks(tick)
+        main.removeCallbacks(refresh)
         cancelThreadRead()
         super.onFinishInputView(finishingInput)
+    }
+
+    /** He moved the cursor, tapped elsewhere, or the app changed the text: capitals and suggestions follow. */
+    override fun onUpdateSelection(
+        oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int,
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (composing) return
+        if (android.os.SystemClock.uptimeMillis() - lastEditAt > ECHO_MS) updateAutoCaps()
+        scheduleSuggestions()
     }
 
     override fun onDestroy() {
@@ -163,6 +210,7 @@ class MunchKeyboard : InputMethodService() {
         main.removeCallbacks(tick)
         renderTopBar()
         content.removeAllViews()
+        draftView = null
         val timer = activeTimer()
         val asking = session?.takeIf { composing && it.chat == chatKey }
         if (asking != null) {
@@ -179,7 +227,7 @@ class MunchKeyboard : InputMethodService() {
                 content.addView(keys())
             }
         }
-        main.post(::refreshSuggestions)
+        scheduleSuggestions()
     }
 
     private fun renderTopBar() {
@@ -256,23 +304,32 @@ class MunchKeyboard : InputMethodService() {
     private fun composeBox(asking: Session): View {
         val left = questionsLeft()
         val title = if (store.tier.questionsPerThread == Int.MAX_VALUE) "Ask Munch" else "Ask Munch ($left left)"
-        val box = text(asking.draft.ifEmpty { "Tell it what it's missing, or ask…" } + "▏", 16f).apply {
-            setTextColor(if (asking.draft.isEmpty()) MUTED else 0xFFFFFFFF.toInt())
+        val box = text("", 16f).apply {
             setBackgroundColor(INPUT)
             minLines = 2
             maxLines = 4
             gravity = android.view.Gravity.BOTTOM
         }
+        draftView = box
+        showDraft(asking)
         return column(
             row(listOf(text(title, 14f, YELLOW), button("Send") { send() }.primary()), listOf(3f, 1f)),
             box,
         )
     }
 
+    private fun showDraft(asking: Session) {
+        draftView?.apply {
+            text = asking.draft.ifEmpty { "Tell it what it's missing, or ask…" } + "▏"
+            setTextColor(if (asking.draft.isEmpty()) MUTED else 0xFFFFFFFF.toInt())
+        }
+    }
+
     private fun edit(change: (String) -> String) {
         val asking = session ?: return
         asking.draft = change(asking.draft).take(1000)
-        render()
+        // Only the text changes; rebuilding the whole keyboard on every key made this box feel stuck.
+        if (draftView != null) showDraft(asking) else render()
     }
 
     private fun send() {
@@ -309,7 +366,7 @@ class MunchKeyboard : InputMethodService() {
             row(
                 listOf(
                     button("abc") { emojiOpen = false; render() }.tight(),
-                    button("space") { type(" ") }.tight(),
+                    button("space") { space() }.tight(),
                     button("⌫") { backspace() }.tight().repeatWhileHeld(::backspace),
                 ),
                 listOf(1.5f, 5f, 1.5f),
@@ -319,53 +376,76 @@ class MunchKeyboard : InputMethodService() {
 
     private fun keys(): View {
         if (emojiOpen) return emojiKeys()
-        val rows = if (symbols) {
-            listOf("1234567890", "@#$%&-+()/", "*\"':;!?_=")
-        } else {
-            listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
+        val view = keyView()
+        // The same view is reused for the life of the keyboard; let go of whatever held it last.
+        (view.parent as? android.view.ViewGroup)?.removeView(view)
+        view.shift = shift
+        view.enterLabel = if (composing) "➤" else enterLabel(currentInputEditorInfo)
+        return view
+    }
+
+    private fun keyView() = keyboard ?: KeyboardView(this, typing).also { keyboard = it }
+
+    /** What the Enter key shows, so he knows whether it sends, searches, moves on or just starts a new line. */
+    private fun enterLabel(info: EditorInfo?): String {
+        val options = info?.imeOptions ?: 0
+        if (options and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0) return "⏎"
+        return when (options and EditorInfo.IME_MASK_ACTION) {
+            EditorInfo.IME_ACTION_SEND -> "➤"
+            EditorInfo.IME_ACTION_SEARCH -> "🔍"
+            EditorInfo.IME_ACTION_GO, EditorInfo.IME_ACTION_NEXT -> "→"
+            EditorInfo.IME_ACTION_DONE -> "✓"
+            else -> "⏎"
         }
-        val views = rows.mapIndexed { index, letters ->
-            val keys = letters.map { c ->
-                val label = if (shift.upper && !symbols) c.uppercaseChar().toString() else c.toString()
-                button(label) { type(label) }.tight().also { if (!symbols) it.tag = c }
-            }.toMutableList<View>()
-            val weights = MutableList(keys.size) { 1f }
-            if (index == 2) {
-                if (!symbols) {
-                    val label = when (shift) { Shift.OFF -> "⇧"; Shift.ONCE -> "⬆"; Shift.LOCK -> "⇪" }
-                    keys.add(0, button(label) { tapShift() }.tight().apply {
-                        if (shift != Shift.OFF) setTextColor(YELLOW)
-                    })
-                    weights.add(0, 1.5f)
-                }
-                keys.add(button("⌫") { backspace() }.tight().repeatWhileHeld(::backspace))
-                weights.add(1.5f)
-            }
-            row(keys, weights)
+    }
+
+    /** What the key view reports. It owns shift and the page; this side owns the text. */
+    private val typing = object : KeyboardView.Output {
+        override fun onText(value: String) = type(value)
+        override fun onSpace() = space()
+        override fun onBackspace(repeats: Int) = backspaceStep(repeats)
+        override fun onEnter() = enter()
+        override fun onShift() = tapShift()
+        override fun onCursor(steps: Int) = moveCursor(steps)
+        override fun onSwipe(path: String) = swiped(path)
+        override fun onEmoji() {
+            emojiOpen = true
+            render()
         }
-        val bottom = row(
-            listOf(
-                button(if (symbols) "abc" else "123") { symbols = !symbols; render() }.tight(),
-                button("😎") { emojiOpen = true; render() }.tight(),
-                button("🎤") { listen() }.tight(),
-                button(",") { type(",") }.tight(),
-                button("space") { type(" ") }.tight(),
-                button(".") { type(".") }.tight(),
-                button("⏎") { enter() }.tight(),
-            ),
-            listOf(1.5f, 1f, 1f, 1f, 4f, 1f, 1.5f),
-        )
-        if (symbols) return column(*(views + bottom).toTypedArray())
-        // Letters sit in a layer that turns a drag into a swipe; a plain tap still types.
-        val letters = SwipeKeys(this, ::swiped).apply { views.forEach { addView(it) } }
-        return column(letters, bottom)
+        override fun onMic() = listen()
     }
 
     private fun tapShift() {
         val now = android.os.SystemClock.uptimeMillis()
         shift = shift.tap(now - lastShiftTap < 400)
         lastShiftTap = now
-        render()
+        keyboard?.shift = shift
+    }
+
+    /** Capitals the way a phone does them: the first letter of a sentence, or what the field asks for. */
+    private fun updateAutoCaps() {
+        if (shift == Shift.LOCK) return
+        val wanted = if (composing) {
+            Typing.sentenceStart(session?.draft.orEmpty())
+        } else {
+            val type = currentInputEditorInfo?.inputType ?: 0
+            type and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
+                (currentInputConnection?.getCursorCapsMode(type) ?: 0) != 0
+        }
+        val target = if (wanted) Shift.ONCE else Shift.OFF
+        if (shift == target) return
+        shift = target
+        keyboard?.shift = shift
+    }
+
+    private fun capsEverywhere() =
+        (currentInputEditorInfo?.inputType ?: 0) and InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS != 0
+
+    /** Slide across the space bar: one character per step, left or right. */
+    private fun moveCursor(steps: Int) {
+        if (composing) return
+        val key = if (steps < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+        repeat(kotlin.math.abs(steps)) { sendDownUpKeyEvents(key) }
     }
 
     private fun listen() {
@@ -375,13 +455,25 @@ class MunchKeyboard : InputMethodService() {
     // --- text in and out, into the app or into Munch's own question box ---
 
     private fun insert(value: String) {
+        lastFix = null
+        lastEditAt = android.os.SystemClock.uptimeMillis()
         if (composing) edit { it + value } else currentInputConnection?.commitText(value, 1)
-        main.post(::refreshSuggestions)
+        scheduleSuggestions()
+    }
+
+    /** A word and the space after it, as a swipe or a suggestion types it. The space closes up if punctuation follows. */
+    private fun insertWord(word: String) {
+        insert("$word ")
+        autoSpaced = true
+        lastSpaceAt = android.os.SystemClock.uptimeMillis()
     }
 
     private fun deleteBack(count: Int) {
+        lastEditAt = android.os.SystemClock.uptimeMillis()
         if (composing) edit { it.dropLast(count) } else currentInputConnection?.deleteSurroundingText(count, 0)
     }
+
+    private fun hasSelection() = !composing && currentInputConnection?.getSelectedText(0)?.isNotEmpty() == true
 
     private fun textBefore(): String =
         if (composing) session?.draft.orEmpty().takeLast(40)
@@ -400,11 +492,11 @@ class MunchKeyboard : InputMethodService() {
         val gap = if (before.isNotEmpty() && !before.last().isWhitespace()) " " else ""
         val word = cased(words.first())
         val alternatives = words.drop(1).map(::cased)
-        val upper = shift
         shift = shift.afterLetter()
-        insert("$gap$word ")
+        keyboard?.shift = shift
+        insertWord("$gap$word")
         lastSwipe = word to alternatives
-        if (upper == Shift.ONCE) render()
+        updateAutoCaps()
     }
 
     // --- predictions ---
@@ -423,20 +515,20 @@ class MunchKeyboard : InputMethodService() {
                 alt to {
                     deleteBack(swipe.first.length + 1)
                     lastSwipe = null
-                    insert("$alt ")
+                    insertWord(alt)
                 }
             }
             partial.isNotEmpty() -> Words.complete(partial, store.learned()).map { word ->
                 word to {
                     deleteBack(partial.length)
-                    insert("$word ")
+                    insertWord(word)
                 }
             }
             else -> {
                 val previous = before.trimEnd().takeLastWhile { it.isLetter() }
                 val next = if (before.isBlank()) Words.starters else Words.next(previous)
                 val gap = if (before.isNotEmpty() && !before.last().isWhitespace()) " " else ""
-                next.map { word -> word to { insert("$gap$word ") } }
+                next.map { word -> word to { insertWord("$gap$word") } }
             }
         }
         if (picks.isEmpty()) {
@@ -444,7 +536,7 @@ class MunchKeyboard : InputMethodService() {
             return
         }
         picks.forEach { (word, pick) ->
-            val chip = button(word) { lastSwipe = null; pick() }.tight().apply { textSize = 15f; minimumHeight = dp(36); minHeight = dp(36) }
+            val chip = button(word) { lastSwipe = null; pick(); updateAutoCaps() }.tight().apply { textSize = 15f; minimumHeight = dp(36); minHeight = dp(36) }
             bar.addView(chip, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(dp(2), dp(2), dp(2), dp(2))
             })
@@ -458,10 +550,36 @@ class MunchKeyboard : InputMethodService() {
         textSize = 18f
     }
 
-    private fun backspace() {
+    private fun backspace() = backspaceStep(0)
+
+    /**
+     * The first press undoes the last correction, or removes the whole word a swipe just typed, or deletes one
+     * character. Holding repeats quickly, then goes a word at a time.
+     */
+    private fun backspaceStep(repeats: Int) {
+        lastEditAt = android.os.SystemClock.uptimeMillis()
+        autoSpaced = false
+        val swipe = lastSwipe
+        val fix = lastFix
         lastSwipe = null
-        if (composing) edit { it.dropLast(1) } else sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
-        main.post(::refreshSuggestions)
+        lastFix = null
+        when {
+            repeats == 0 && fix != null && textBefore().endsWith(fix.fixed + fix.after) -> {
+                // Put back exactly what he typed, and leave that word alone from now on.
+                deleteBack(fix.fixed.length + fix.after.length)
+                keepTyped = fix.typed
+                insert(fix.typed)
+            }
+            repeats == 0 && swipe != null && textBefore().endsWith(swipe.first + " ") ->
+                deleteBack(swipe.first.length + 1)
+            Typing.backspaceDeletesWord(repeats) && !hasSelection() ->
+                deleteBack(Typing.lastWordLength(textBefore()).coerceAtLeast(1))
+            composing -> edit { it.dropLast(1) }
+            // A real key press, so a selection, an emoji or a combined letter goes whole.
+            else -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+        }
+        updateAutoCaps()
+        scheduleSuggestions()
     }
 
     /** Acts on touch, then keeps repeating until the finger lifts. A plain click still works for screen readers. */
@@ -508,18 +626,63 @@ class MunchKeyboard : InputMethodService() {
     // --- typing ---
 
     private fun type(value: String) {
+        val c = value.first()
+        val spaceWasAdded = autoSpaced
+        autoSpaced = false
         lastSwipe = null
-        val before = shift
-        if (value.first().isLetter()) shift = shift.afterLetter()
-        // A finished word is learned so it is suggested next time.
-        if (!suggestionsOff && !value.first().isLetterOrDigit()) {
-            textBefore().takeLastWhile { it.isLetter() }.takeIf { it.isNotEmpty() }?.let(store::learn)
+        if (c.isLetter()) shift = shift.afterLetter()
+        keyboard?.shift = shift
+
+        // Only the end of a word needs a look at the text before it.
+        var before = if (c.isLetterOrDigit() || c == '\'') "" else textBefore()
+        // A swipe or suggestion left a space after its word; punctuation closes it up ("hey ." becomes "hey.").
+        if (spaceWasAdded && Typing.swallowsSpace(c) && before.length >= 2 && before.last() == ' ' &&
+            before[before.length - 2].isLetterOrDigit()
+        ) {
+            deleteBack(1)
+            before = before.dropLast(1)
         }
+        if (!suggestionsOff && before.isNotEmpty()) {
+            val word = before.takeLastWhile { it.isLetter() || it == '\'' }
+            val startsWord = before.dropLast(word.length).lastOrNull()?.isLetterOrDigit() != true
+            val fixed = if (word.isNotEmpty() && startsWord && word != keepTyped) AutoFix.fix(word) else null
+            if (fixed != null) {
+                deleteBack(word.length)
+                insert(fixed + value)
+                lastFix = Fix(word, fixed, value) // after the insert, which clears it
+                keepTyped = null
+                updateAutoCaps()
+                return
+            }
+            // A finished word is learned so it is suggested next time.
+            before.takeLastWhile { it.isLetter() }.takeIf { it.isNotEmpty() }?.let(store::learn)
+        }
+        keepTyped = null
         insert(value)
-        if (!composing && shift != before) render()
+        // Mid-word is never a sentence start, so skip the round trip to the app, unless the field wants ALL CAPS.
+        if (!(c.isLetterOrDigit() || c == '\'') || capsEverywhere()) updateAutoCaps()
+    }
+
+    /** A second tap on the space bar right after a word turns the first space into a full stop. */
+    private fun space() {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (!suggestionsOff && now - lastSpaceAt < DOUBLE_SPACE_MS && Typing.doubleSpacePeriod(textBefore())) {
+            autoSpaced = false
+            lastSwipe = null
+            deleteBack(1)
+            insert(". ")
+            lastSpaceAt = 0
+            updateAutoCaps()
+            return
+        }
+        type(" ")
+        lastSpaceAt = now
     }
 
     private fun enter() {
+        autoSpaced = false
+        lastSwipe = null
+        lastFix = null
         if (composing) return send()
         val options = currentInputEditorInfo?.imeOptions ?: 0
         val action = options and EditorInfo.IME_MASK_ACTION
@@ -529,7 +692,9 @@ class MunchKeyboard : InputMethodService() {
             currentInputConnection?.performEditorAction(action)
             if (action == EditorInfo.IME_ACTION_SEND) markSent()
         } else {
+            lastEditAt = android.os.SystemClock.uptimeMillis()
             currentInputConnection?.commitText("\n", 1)
+            updateAutoCaps()
         }
     }
 
@@ -770,5 +935,13 @@ class MunchKeyboard : InputMethodService() {
         // Back to the keys so the reply can be edited; the result stays one Analyze away.
         panel = null
         render()
+    }
+
+    private companion object {
+        /** Two space taps within this long make a full stop. */
+        const val DOUBLE_SPACE_MS = 1100L
+
+        /** An edit by Munch is echoed back by the system within this long. */
+        const val ECHO_MS = 300L
     }
 }

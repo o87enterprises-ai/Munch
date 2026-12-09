@@ -107,12 +107,23 @@ object Words {
 
     val starters = listOf("I", "You", "Hey")
 
+    /** Words with an apostrophe. Matched without it, so "dont" and "don" both find "don't". */
+    private val contractions = listOf(
+        "I'm", "I've", "I'll", "I'd", "it's", "let's", "that's", "what's", "there's", "here's", "he's", "she's",
+        "don't", "can't", "won't", "didn't", "doesn't", "isn't", "wasn't", "aren't", "weren't", "couldn't",
+        "shouldn't", "wouldn't", "haven't", "hasn't", "hadn't", "you're", "they're", "you've", "you'll", "we've",
+    )
+
+    private fun key(word: String) = word.lowercase().replace("'", "")
+
     /** Up to [limit] completions of [prefix], learned words first, never the same word he already typed. */
     fun complete(prefix: String, learned: List<String> = emptyList(), limit: Int = 3): List<String> {
         if (prefix.isEmpty()) return emptyList()
         val p = prefix.lowercase()
-        return (learned.asSequence() + common.asSequence())
-            .filter { it.startsWith(p) && it != p }
+        val letters = key(prefix)
+        if (letters.isEmpty()) return emptyList()
+        return (learned.asSequence() + common.asSequence() + contractions.asSequence())
+            .filter { key(it).startsWith(letters) && it.lowercase() != p }
             .distinct().take(limit).map { match(prefix, it) }.toList()
     }
 
@@ -128,11 +139,13 @@ object Words {
     fun swipe(path: String, learned: List<String> = emptyList(), limit: Int = 3): List<String> {
         val p = path.lowercase().filter { it in 'a'..'z' }.fold("") { acc, c -> if (acc.lastOrNull() == c) acc else acc + c }
         if (p.isEmpty()) return emptyList()
-        val pool = (learned + common).distinct()
+        // Contractions go first so "it's" beats "its" and "let's" beats "lets": that is what texting means.
+        val pool = (learned + contractions + common).distinct()
         return pool.asSequence()
-            .filter { it.length > 1 || p.length == 1 }
-            .filter { it.first() == p.first() && it.last() == p.last() }
-            .map { it to it.fold("") { acc, c -> if (acc.lastOrNull() == c) acc else acc + c } }
+            .map { it to key(it) }
+            .filter { (_, k) -> k.isNotEmpty() && (k.length > 1 || p.length == 1) }
+            .filter { (_, k) -> k.first() == p.first() && k.last() == p.last() }
+            .map { (word, k) -> word to k.fold("") { acc, c -> if (acc.lastOrNull() == c) acc else acc + c } }
             .filter { (_, collapsed) -> isSubsequence(collapsed, p) }
             .mapIndexed { index, (word, collapsed) -> word to index + 12 * (p.length - collapsed.length) }
             .sortedBy { it.second }

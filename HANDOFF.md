@@ -43,6 +43,8 @@ Generous free tier, very low paid entry point. BYOK on every tier, so inference 
 
 **Keyboard features, all tiers:** sticky shift (one letter) with caps lock on a double tap, swipe typing, word suggestions (completions and next word, learned on the device, off in password/email/URL fields), voice to text (system speech screen, no mic permission), and 10 masculine emojis (💪 😎 😏 🔥 👊 🤙 🏋️ 🍺 🦁 🏆).
 
+**Typing feel (Gboard-style):** the key area is one custom view (`KeyboardView.kt`) that reads its own touches, so there are no dead gaps between keys and fast typing rolls over. Haptic tap and key-pop preview. Press and hold for accents, digits (top row) and punctuation (`,` and `.` reach `'`). Auto-capitalisation at sentence starts and as the field requests. Double space gives a full stop; punctuation closes up a space a swipe or suggestion added. `dont` becomes `don't` and `i` becomes `I`, and one backspace puts back exactly what was typed. Backspace repeats faster, then by word; after a swipe it removes the whole word. Slide across the space bar to move the cursor. The Enter key shows the field's action (send, search, go, done). The rules live in `core/.../TypingRules.kt` and are unit tested; the touch view needs a check on a real phone.
+
 **Tones, Pro and up (not Free):** Mysterious, Bad Boy, Pretty Boy, Comedian, Playful, Hard to Get ("Mr. Get Money"). Picked with the 🎭 button on the keyboard; shapes the drafted replies and openers. Separate from Unlimited's per-conversation tone profile.
 
 - **Free:** every analyze is a fresh agent with zero history. No conversation data saved.
