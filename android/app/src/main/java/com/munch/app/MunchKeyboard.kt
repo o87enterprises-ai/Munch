@@ -122,6 +122,12 @@ class MunchKeyboard : InputMethodService() {
         store = Store(this)
     }
 
+    /**
+     * In landscape Android defaults to a full-screen editor that squeezes the input view, which left the top bar and
+     * suggestions visible but the keys clipped away after a few letters. Keep the normal keyboard in every orientation.
+     */
+    override fun onEvaluateFullscreenMode(): Boolean = false
+
     override fun onCreateInputView(): View {
         val bar = LinearLayout(this)
         val content = FrameLayout(this)
