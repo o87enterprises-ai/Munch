@@ -103,7 +103,44 @@ object Words {
         "this" to listOf("weekend", "is", "week"),
         "when" to listOf("are", "do", "is"),
         "sounds" to listOf("good", "fun", "great"),
+        "the" to listOf("best", "same", "only"),
+        "a" to listOf("little", "lot", "bit"),
+        "to" to listOf("be", "see", "go"),
+        "it" to listOf("is", "was", "would"),
+        "is" to listOf("it", "a", "the"),
+        "that" to listOf("is", "sounds", "was"),
+        "and" to listOf("i", "then", "the"),
+        "but" to listOf("i", "it", "you"),
+        "so" to listOf("what", "how", "much"),
+        "just" to listOf("a", "got", "want"),
+        "not" to listOf("sure", "really", "bad"),
+        "be" to listOf("there", "a", "able"),
+        "have" to listOf("a", "to", "you"),
+        "can" to listOf("you", "i", "we"),
+        "will" to listOf("be", "you", "do"),
+        "would" to listOf("you", "love", "be"),
+        "my" to listOf("place", "favorite", "day"),
+        "your" to listOf("place", "day", "favorite"),
+        "we" to listOf("should", "can", "could"),
+        "they" to listOf("are", "were", "said"),
+        "hey" to listOf("there", "what", "how"),
+        "thanks" to listOf("for", "so", "again"),
+        "yeah" to listOf("i", "that", "it"),
+        "lol" to listOf("that", "i", "you"),
+        "haha" to listOf("yeah", "that", "i"),
+        "no" to listOf("way", "problem", "worries"),
+        "yes" to listOf("i", "please", "definitely"),
+        "i'm" to listOf("so", "not", "just"),
+        "don't" to listOf("know", "think", "worry"),
+        "it's" to listOf("a", "not", "so"),
+        "can't" to listOf("wait", "believe", "stop"),
+        "that's" to listOf("so", "what", "funny"),
+        "you're" to listOf("so", "a", "the"),
     )
+
+    /** Fills the slots when nothing is known about the previous word, so the bar is never empty. */
+    private val fallback = listOf("the", "I", "you", "and", "to")
+    private val sentenceFallback = listOf("What", "How", "Haha")
 
     val starters = listOf("I", "You", "Hey")
 
@@ -130,6 +167,25 @@ object Words {
     /** Likely next words after [previous]; empty when nothing is known. */
     fun next(previous: String, limit: Int = 3): List<String> =
         after[previous.lowercase()].orEmpty().take(limit)
+
+    /**
+     * What the suggestion bar shows for the text before the cursor. Always the same three slots: completions while
+     * a word is being typed (a correction first if the word is a known slip), else what usually comes next, else
+     * sensible defaults, so the bar never goes empty between words.
+     */
+    fun suggest(before: String, learned: List<String> = emptyList(), limit: Int = 3): List<String> {
+        val partial = before.takeLastWhile { it.isLetter() || it == '\'' }
+        if (partial.isNotEmpty()) {
+            val fix = AutoFix.fix(partial)
+            val done = complete(partial, learned, limit)
+            val words = (listOfNotNull(fix) + done).distinct().take(limit)
+            // Nothing completes it (a name, a typo): offer the word as typed so it can still be finished with a tap.
+            return words.ifEmpty { listOf(partial) }
+        }
+        val previous = before.trimEnd().takeLastWhile { it.isLetter() || it == '\'' }
+        val words = if (Typing.sentenceStart(before)) starters + sentenceFallback else next(previous) + fallback
+        return words.distinct().take(limit)
+    }
 
     /**
      * Words a swipe could mean. [path] holds the letters the finger crossed, in order. A word fits when it starts

@@ -163,6 +163,7 @@ class MunchKeyboard : InputMethodService() {
                 variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
                 variation == InputType.TYPE_TEXT_VARIATION_URI
         }
+        applyFeel()
         render()
         updateAutoCaps()
         // Words spoken in the voice screen are typed once the keyboard is back.
@@ -191,6 +192,7 @@ class MunchKeyboard : InputMethodService() {
 
     override fun onDestroy() {
         main.removeCallbacks(tick)
+        keyboard?.release()
         worker.shutdownNow()
         super.onDestroy()
     }
@@ -384,6 +386,11 @@ class MunchKeyboard : InputMethodService() {
         return view
     }
 
+    /** The settings from the Munch app: number row, swipe trail, key buzz and click. */
+    private fun applyFeel() {
+        keyView().configure(store.numberRow, store.swipeTrail, store.keyVibration, store.keySound)
+    }
+
     private fun keyView() = keyboard ?: KeyboardView(this, typing).also { keyboard = it }
 
     /** What the Enter key shows, so he knows whether it sends, searches, moves on or just starts a new line. */
@@ -407,7 +414,7 @@ class MunchKeyboard : InputMethodService() {
         override fun onEnter() = enter()
         override fun onShift() = tapShift()
         override fun onCursor(steps: Int) = moveCursor(steps)
-        override fun onSwipe(path: String) = swiped(path)
+        override fun onSwipe(path: String): String? = swiped(path)
         override fun onEmoji() {
             emojiOpen = true
             render()
@@ -485,9 +492,9 @@ class MunchKeyboard : InputMethodService() {
         Shift.OFF -> word
     }
 
-    private fun swiped(path: String) {
+    private fun swiped(path: String): String? {
         val words = Words.swipe(path, store.learned())
-        if (words.isEmpty()) return
+        if (words.isEmpty()) return null
         val before = textBefore()
         val gap = if (before.isNotEmpty() && !before.last().isWhitespace()) " " else ""
         val word = cased(words.first())
@@ -497,20 +504,26 @@ class MunchKeyboard : InputMethodService() {
         insertWord("$gap$word")
         lastSwipe = word to alternatives
         updateAutoCaps()
+        return word
     }
 
     // --- predictions ---
 
+    /** Always three fixed slots, so the bar is a steady part of the keyboard and never pops in and out. */
     private fun refreshSuggestions() {
         val bar = suggestBar ?: return
         bar.removeAllViews()
+        // Hidden only where suggestions must not exist (passwords, emails, URLs) or another panel owns the space.
         val hidden = suggestionsOff || panel != null || activeTimer() != null
         bar.visibility = if (hidden) View.GONE else View.VISIBLE
         if (hidden) return
+        bar.minimumHeight = dp(44)
         val swipe = lastSwipe
         val before = textBefore()
         val partial = before.takeLastWhile { it.isLetter() || it == '\'' }
+        val gap = if (before.isNotEmpty() && !before.last().isWhitespace()) " " else ""
         val picks: List<Pair<String, () -> Unit>> = when {
+            // Right after a swipe: the other words it could have meant.
             swipe != null && swipe.second.isNotEmpty() -> swipe.second.map { alt ->
                 alt to {
                     deleteBack(swipe.first.length + 1)
@@ -518,26 +531,28 @@ class MunchKeyboard : InputMethodService() {
                     insertWord(alt)
                 }
             }
-            partial.isNotEmpty() -> Words.complete(partial, store.learned()).map { word ->
+            partial.isNotEmpty() -> Words.suggest(before, store.learned()).map { word ->
                 word to {
                     deleteBack(partial.length)
                     insertWord(word)
                 }
             }
-            else -> {
-                val previous = before.trimEnd().takeLastWhile { it.isLetter() }
-                val next = if (before.isBlank()) Words.starters else Words.next(previous)
-                val gap = if (before.isNotEmpty() && !before.last().isWhitespace()) " " else ""
-                next.map { word -> word to { insertWord("$gap$word") } }
+            else -> Words.suggest(before, store.learned()).map { word -> word to { insertWord("$gap$word") } }
+        }
+        val slots = 3
+        for (slot in 0 until slots) {
+            val pick = picks.getOrNull(slot)
+            val view: View = if (pick == null) {
+                View(this) // an empty slot keeps the other two where they were
+            } else {
+                button(pick.first) { lastSwipe = null; pick.second(); updateAutoCaps() }.tight().apply {
+                    textSize = 15f
+                    minimumHeight = dp(36)
+                    minHeight = dp(36)
+                    maxLines = 1
+                }
             }
-        }
-        if (picks.isEmpty()) {
-            bar.visibility = View.GONE
-            return
-        }
-        picks.forEach { (word, pick) ->
-            val chip = button(word) { lastSwipe = null; pick(); updateAutoCaps() }.tight().apply { textSize = 15f; minimumHeight = dp(36); minHeight = dp(36) }
-            bar.addView(chip, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            bar.addView(view, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(dp(2), dp(2), dp(2), dp(2))
             })
         }

@@ -36,6 +36,28 @@ class Store(context: Context) {
         get() = BuildConfig.DEBUG && prefs.getBoolean("shortTimer", false)
         set(value) = prefs.edit().putBoolean("shortTimer", value).apply()
 
+    // --- how the keyboard feels. Kept through "delete all my data": these are settings, not data. ---
+
+    /** A row of digits above the letters, like Gboard's number row option. */
+    var numberRow: Boolean
+        get() = prefs.getBoolean("numberRow", false)
+        set(value) = prefs.edit().putBoolean("numberRow", value).apply()
+
+    /** Key buzz: 0 off, 1 light, 2 medium, 3 strong. */
+    var keyVibration: Int
+        get() = prefs.getInt("keyVibration", 2).coerceIn(0, 3)
+        set(value) = prefs.edit().putInt("keyVibration", value.coerceIn(0, 3)).apply()
+
+    /** Key click: 0 off, 1 quiet, 2 normal, 3 loud. */
+    var keySound: Int
+        get() = prefs.getInt("keySound", 2).coerceIn(0, 3)
+        set(value) = prefs.edit().putInt("keySound", value.coerceIn(0, 3)).apply()
+
+    /** Draw the swipe line and light up the keys it crossed. */
+    var swipeTrail: Boolean
+        get() = prefs.getBoolean("swipeTrail", true)
+        set(value) = prefs.edit().putBoolean("swipeTrail", value).apply()
+
     // --- daily limit ---
 
     fun today(): Long = LocalDate.now().toEpochDay()

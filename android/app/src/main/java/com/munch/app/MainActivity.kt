@@ -16,6 +16,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import com.munch.core.GRADE_MIN_OUTCOMES
 import com.munch.core.Groq
+import com.munch.core.KeyFeel
 import com.munch.core.Outcome
 import com.munch.core.grade
 import kotlin.concurrent.thread
@@ -74,6 +75,18 @@ class MainActivity : Activity() {
         views += button("Switch to Munch Keyboard") {
             getSystemService(InputMethodManager::class.java).showInputMethodPicker()
         }
+        views += text("Typing feel", 18f)
+        views += cycle("Number row", listOf("Off", "On"), { if (store.numberRow) 1 else 0 }) { store.numberRow = it == 1 }
+        views += cycle("Key vibration", KeyFeel.vibrationLabels, { store.keyVibration }) { store.keyVibration = it }
+        views += cycle("Key sound", KeyFeel.soundLabels, { store.keySound }) { store.keySound = it }
+        views += cycle("Swipe trail", listOf("Off", "On"), { if (store.swipeTrail) 1 else 0 }) { store.swipeTrail = it == 1 }
+        views += text(
+            "Changes apply the next time the keyboard opens. If you feel no buzz, also check your phone's " +
+                "vibration and touch settings.",
+            13f, MUTED,
+        )
+        views += EditText(this).apply { hint = "Tap here and try the keyboard" }
+
         views += text("3. Let Munch read the chat", 18f)
         views += text(getString(R.string.screen_reader_description), 14f, MUTED)
         views += if (ScreenReader.enabled) {
@@ -113,6 +126,17 @@ class MainActivity : Activity() {
             fitsSystemWindows = true
             addView(column(*views.toTypedArray()).apply { setPadding(dp(16), dp(16), dp(16), dp(16)) })
         })
+    }
+
+    /** A button that steps through [options] when tapped and saves the choice. It updates in place, so the keyboard stays up. */
+    private fun cycle(title: String, options: List<String>, current: () -> Int, save: (Int) -> Unit): View {
+        lateinit var choice: android.widget.Button
+        fun caption() = "$title: ${options[current().coerceIn(0, options.lastIndex)]}"
+        choice = button(caption()) {
+            save((current() + 1) % options.size)
+            choice.text = caption()
+        }
+        return choice
     }
 
     /** Score ring, success/failure and the "Try This" card, as in the original web design. */

@@ -6,14 +6,15 @@ import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.SparseArray
 import android.util.TypedValue
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
-import android.view.SoundEffectConstants
 import android.view.View
 import android.widget.PopupWindow
 import com.munch.core.KeyRows
@@ -29,11 +30,14 @@ import kotlin.math.max
  *
  * - Every pixel belongs to a key: no dead gaps, so a tap never falls between two keys.
  * - A key is chosen where the finger lands, so a little drift before lifting cannot lose or change a letter.
+ * - A slide too short to be a swipe is still a tap on the key it started on. Nothing is silently dropped.
  * - Fast typing rolls over: the next finger down commits the previous tap straight away.
+ * - Every press buzzes, clicks, lights the key and pops its letter, so there is always proof it registered.
  * - Press and hold on a key for accents, digits and punctuation; slide to pick; lift to type.
- * - Drag across the letters to swipe-type; drag across the space bar to move the cursor.
- * - Backspace acts on touch and repeats while held.
- * - Shift, page and label changes redraw this view only. Nothing is rebuilt per keystroke.
+ * - Drag across the letters to swipe-type. The line, the keys it crossed and the letters it read stay on screen
+ *   for a moment after you lift, with the word they became.
+ * - Drag across the space bar to move the cursor. Backspace acts on touch and repeats while held.
+ * - Optional number row. Shift, page and label changes redraw this view only.
  */
 @SuppressLint("ClickableViewAccessibility")
 class KeyboardView(context: Context, private val out: Output) : View(context) {
@@ -46,7 +50,9 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
         fun onEnter()
         fun onShift()
         fun onCursor(steps: Int)
-        fun onSwipe(path: String)
+
+        /** Types the word the swipe [path] most likely meant; returns it, or null when nothing matched. */
+        fun onSwipe(path: String): String?
         fun onEmoji()
         fun onMic()
     }
@@ -73,6 +79,32 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
             rebuild()
         }
 
+    /** A row of digits above the letters. */
+    var numberRow: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            rebuild()
+        }
+
+    /** Draw the swipe line and light the keys it crossed. */
+    var showTrail: Boolean = true
+
+    private val feedback = KeyFeedback(context, this)
+
+    /** Applies the settings from the Munch app. Called whenever the keyboard opens, so changes show up at once. */
+    fun configure(numberRow: Boolean, trail: Boolean, vibration: Int, sound: Int) {
+        this.numberRow = numberRow
+        showTrail = trail
+        feedback.vibration = vibration
+        feedback.sound = sound
+    }
+
+    fun release() {
+        cancelAll()
+        feedback.release()
+    }
+
     val onLetters get() = page == 0
 
     // --- model ---
@@ -93,6 +125,7 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
         var top = 0f
         var bottom = 0f
         val centerX get() = (left + right) / 2
+        val centerY get() = (top + bottom) / 2
     }
 
     /** [lead] and [trail] are empty space in key-widths, so the nine-key row sits centred under the ten-key one. */
@@ -105,6 +138,7 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
         var lastX = downX
         var lastY = downY
         val path = StringBuilder()
+        var travelled = 0f
         var repeats = 0
         var cursorAnchor = downX
         var altLeft = 0f
@@ -124,13 +158,19 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
     private val gapX = context.dp(3).toFloat()
     private val gapY = context.dp(4).toFloat()
     private val radius = context.dp(8).toFloat()
-    private val slop = context.dp(24).toFloat()
+    private val slop = context.dp(28).toFloat()
+    private val shortSwipe = context.dp(72).toFloat()
     private val cursorSlop = context.dp(18).toFloat()
     private val cursorStep = context.dp(12).toFloat()
     private val sampleStep = context.dp(6).toFloat()
-    private val longPressMs = 330L
+    private val longPressMs = 350L
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = context.dp(2).toFloat()
+        color = YELLOW
+    }
     private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val hint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.RIGHT
@@ -139,21 +179,30 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
     }
     private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = context.dp(5).toFloat()
+        strokeWidth = context.dp(6).toFloat()
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
         color = YELLOW
-        alpha = 170
     }
-    private val trail = Path()
+    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = YELLOW }
     private val box = RectF()
 
-    // --- popups: one reused key preview, one for the long-press choices ---
+    // --- the swipe trace: the line, the keys it crossed (in order) and when it started to fade ---
 
-    private val preview = Bubble(context, big = true)
+    private val trail = Path()
+    private val hits = ArrayList<Key>()
+    private var tracing = false
+    private var fadeStart = 0L
+    private val clearTraceTask = Runnable { clearTrace() }
+
+    // --- popups: a reused key preview, the long-press choices, and the swipe's letters ---
+
+    private val preview = Bubble(context, 30f)
     private val previewWindow = popup(preview)
-    private val choices = Bubble(context, big = false)
+    private val choices = Bubble(context, 22f)
     private val choicesWindow = popup(choices)
+    private val tracer = Bubble(context, 18f)
+    private val tracerWindow = popup(tracer)
     private val hidePreview = Runnable { dismiss(previewWindow) }
 
     init {
@@ -179,18 +228,24 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
     private fun rebuild() {
         rows = buildRows()
         layoutKeys()
+        requestLayout()
         invalidate()
     }
 
     private fun buildRows(): List<Row> {
         val built = mutableListOf<Row>()
         if (page == 0) {
+            if (numberRow) {
+                built += Row(KeyRows.DIGITS.map { d -> Key(Kind.CHAR, d.toString(), 1f, alts = KeyRows.alternates(d)) })
+            }
             KeyRows.letters.forEachIndexed { r, letters ->
+                // With no number row, the top letters carry their digit as a small hint and a long-press.
+                val digits = r == 0 && !numberRow
                 val keys = letters.mapIndexed { i, c ->
                     Key(
                         Kind.CHAR, c.toString(), 1f,
-                        alts = KeyRows.alternates(c, if (r == 0) i else -1),
-                        hint = if (r == 0) KeyRows.DIGITS[i].toString() else "",
+                        alts = KeyRows.alternates(c, if (digits) i else -1),
+                        hint = if (digits) KeyRows.DIGITS[i].toString() else "",
                         letter = true,
                     )
                 }
@@ -244,13 +299,23 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
 
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val rowHeight = context.dp(if (landscape) 44 else 54)
+        val tall = rows.size > 4 // the number row adds a fifth row, so each row gives up a little height
+        val rowHeight = context.dp(if (landscape) (if (tall) 36 else 44) else (if (tall) 48 else 54))
         setMeasuredDimension(MeasureSpec.getSize(widthSpec), rowHeight * rows.size)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         layoutKeys()
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        // Keys at the screen edge were losing touches to the back gesture. Ask the system to leave this area alone.
+        if (Build.VERSION.SDK_INT >= 29) {
+            val h = bottom - top
+            systemGestureExclusionRects = listOf(Rect(0, h - minOf(h, context.dp(200)), right - left, h))
+        }
     }
 
     /** The key under a point. Rows tile the whole view, so edges and the gap beside the short row resolve to a key. */
@@ -266,9 +331,24 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
 
     // --- drawing ---
 
+    /** How visible the trace is: full while the finger is down, then fading to nothing. */
+    private fun traceAlpha(): Int {
+        if (!showTrail || (hits.isEmpty() && trail.isEmpty)) return 0
+        if (tracing) return 255
+        val elapsed = SystemClock.uptimeMillis() - fadeStart
+        return if (elapsed >= TRACE_MS) 0 else (255 * (1f - elapsed / TRACE_MS.toFloat())).toInt()
+    }
+
     override fun onDraw(canvas: Canvas) {
-        for (row in rows) for (key in row.keys) drawKey(canvas, key)
-        if (!trail.isEmpty) canvas.drawPath(trail, trailPaint)
+        val lit = traceAlpha()
+        for (row in rows) for (key in row.keys) drawKey(canvas, key, lit)
+        if (lit > 0) {
+            trailPaint.alpha = lit * 200 / 255
+            canvas.drawPath(trail, trailPaint)
+            dot.alpha = lit
+            for (key in hits) canvas.drawCircle(key.centerX, key.centerY, context.dp(4).toFloat(), dot)
+            if (!tracing) postInvalidateOnAnimation()
+        }
     }
 
     private fun isHeld(key: Key): Boolean {
@@ -279,7 +359,7 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
         return false
     }
 
-    private fun drawKey(canvas: Canvas, key: Key) {
+    private fun drawKey(canvas: Canvas, key: Key, lit: Int) {
         box.set(key.left + gapX, key.top + gapY, key.right - gapX, key.bottom - gapY)
         val held = isHeld(key)
         fill.color = when {
@@ -289,11 +369,18 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
             else -> CARD
         }
         canvas.drawRoundRect(box, radius, radius, fill)
+        // A held key gets a bright outline as well as a lighter fill, so a touch can always be seen to land.
+        if (held && key.kind != Kind.ENTER) canvas.drawRoundRect(box, radius, radius, outline)
+        if (lit > 0 && hits.any { it === key }) {
+            fill.color = YELLOW
+            fill.alpha = lit * 110 / 255
+            canvas.drawRoundRect(box, radius, radius, fill)
+        }
 
         if (key.kind == Kind.SPACE) {
             label.textSize = sp(12f)
             label.color = MUTED
-            drawCentered(canvas, "Munch", key)
+            drawCentered(canvas, "Munch")
             return
         }
         val text = when {
@@ -307,13 +394,13 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
             key.kind == Kind.SHIFT && shift != Shift.OFF -> YELLOW
             else -> 0xFFFFFFFF.toInt()
         }
-        drawCentered(canvas, text, key)
+        drawCentered(canvas, text)
         if (key.hint.isNotEmpty() && !shift.upper) {
             canvas.drawText(key.hint, box.right - context.dp(4), box.top + context.dp(12), hint)
         }
     }
 
-    private fun drawCentered(canvas: Canvas, text: String, key: Key) {
+    private fun drawCentered(canvas: Canvas, text: String) {
         val metrics = label.fontMetrics
         canvas.drawText(text, box.centerX(), box.centerY() - (metrics.ascent + metrics.descent) / 2, label)
     }
@@ -347,9 +434,11 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
         earlier.forEach(::commitTap)
         if (!isAttachedToWindow) return
         val key = keyAt(x, y) ?: return
+        // A new touch retires the last swipe's trace, unless a swipe is still being drawn by another finger.
+        if ((0 until presses.size()).none { presses.valueAt(it).state == State.SWIPE }) clearTrace()
         val press = Press(id, key, x, y)
         presses.put(id, press)
-        feedback()
+        feedback.tap(special = !key.letter)
         when (key.kind) {
             Kind.SHIFT -> {
                 press.state = State.DONE
@@ -394,8 +483,7 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
             State.TAP -> commit(press.key)
             State.SWIPE -> {
                 extendPath(press, x, y)
-                trail.reset()
-                out.onSwipe(press.path.toString())
+                finishSwipe(press)
             }
             State.ALTS -> {
                 dismiss(choicesWindow)
@@ -411,7 +499,7 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
     private fun cancelAll() {
         for (i in 0 until presses.size()) cancelCallbacks(presses.valueAt(i))
         presses.clear()
-        trail.reset()
+        clearTrace()
         dismiss(previewWindow)
         dismiss(choicesWindow)
         invalidate()
@@ -442,11 +530,6 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
         }
     }
 
-    private fun feedback() {
-        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-        playSoundEffect(SoundEffectConstants.CLICK)
-    }
-
     // --- backspace ---
 
     private fun startRepeating(press: Press) {
@@ -456,6 +539,7 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
             override fun run() {
                 press.repeats++
                 out.onBackspace(press.repeats)
+                feedback.tick()
                 handler.postDelayed(this, Typing.backspaceIntervalMs(press.repeats))
             }
         }
@@ -476,11 +560,11 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
         val steps = ((x - press.cursorAnchor) / cursorStep).toInt()
         if (steps == 0) return
         press.cursorAnchor += steps * cursorStep
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        feedback.tick()
         out.onCursor(steps)
     }
 
-    // --- swipe typing ---
+    // --- swipe typing and its trace ---
 
     private fun startSwipe(press: Press, x: Float, y: Float) {
         cancelCallbacks(press)
@@ -488,8 +572,12 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
         press.path.append(press.key.label)
         handler.removeCallbacks(hidePreview)
         dismiss(previewWindow)
-        trail.reset()
-        trail.moveTo(press.downX, press.downY)
+        clearTrace()
+        tracing = true
+        if (showTrail) {
+            trail.moveTo(press.downX, press.downY)
+            hits += press.key
+        }
         extendPath(press, x, y)
     }
 
@@ -497,15 +585,62 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
     private fun extendPath(press: Press, x: Float, y: Float) {
         val dx = x - press.lastX
         val dy = y - press.lastY
-        val steps = max(1, ceil(hypot(dx, dy) / sampleStep).toInt())
+        val distance = hypot(dx, dy)
+        val steps = max(1, ceil(distance / sampleStep).toInt())
+        var added = false
         for (i in 1..steps) {
             val key = keyAt(press.lastX + dx * i / steps, press.lastY + dy * i / steps)
-            if (key != null && key.letter && press.path.lastOrNull() != key.label[0]) press.path.append(key.label[0])
+            if (key != null && key.letter && press.path.lastOrNull() != key.label[0]) {
+                press.path.append(key.label[0])
+                if (showTrail) hits += key
+                added = true
+            }
         }
-        trail.lineTo(x, y)
+        press.travelled += distance
+        if (showTrail) trail.lineTo(x, y)
         press.lastX = x
         press.lastY = y
+        if (added) showTrace(spaced(press.path), x)
         invalidate()
+    }
+
+    private fun spaced(path: CharSequence) = path.takeLast(16).toString().toList().joinToString(" ")
+
+    /** The finger is up. Too short to be a word: it was a tap that wandered, so type the key it started on. */
+    private fun finishSwipe(press: Press) {
+        val path = press.path.toString()
+        tracing = false
+        fadeStart = SystemClock.uptimeMillis()
+        if (path.length < 3 || press.travelled < shortSwipe) {
+            clearTrace()
+            commit(press.key)
+            return
+        }
+        val word = out.onSwipe(path)
+        if (word != null) feedback.confirm() else feedback.miss()
+        showTrace("${spaced(path)}  →  ${word ?: "no match"}", press.lastX)
+        handler.removeCallbacks(clearTraceTask)
+        handler.postDelayed(clearTraceTask, TRACE_MS)
+        postInvalidateOnAnimation()
+    }
+
+    private fun clearTrace() {
+        handler.removeCallbacks(clearTraceTask)
+        tracing = false
+        trail.reset()
+        hits.clear()
+        dismiss(tracerWindow)
+        invalidate()
+    }
+
+    /** The letters read so far, in a bubble above the keyboard, so he can see what the swipe actually hit. */
+    private fun showTrace(text: String, x: Float) {
+        if (!showTrail) return
+        val w = tracer.widthFor(text)
+        val h = context.dp(40)
+        tracer.set(listOf(text), selected = -1, w, h)
+        val left = (x - w / 2f).coerceIn(0f, max(0f, width - w.toFloat())).toInt()
+        show(tracerWindow, w, h, left, -height - h - context.dp(4))
     }
 
     // --- long press choices ---
@@ -518,7 +653,7 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
         press.state = State.ALTS
         handler.removeCallbacks(hidePreview)
         dismiss(previewWindow)
-        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        feedback.confirm()
 
         val cell = context.dp(42)
         val cellHeight = context.dp(54)
@@ -541,7 +676,7 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
         if (index == press.altIndex) return
         press.altIndex = index
         choices.selected = visual
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        feedback.tick()
     }
 
     // --- key preview ---
@@ -580,8 +715,8 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
         if (visibility != VISIBLE) cancelAll()
     }
 
-    /** Draws the pop-up bubble over a key, or the row of choices on a long press. */
-    private class Bubble(context: Context, private val big: Boolean) : View(context) {
+    /** Draws the pop-up bubble over a key, the row of choices on a long press, or the swipe's letters. */
+    private class Bubble(context: Context, textSp: Float) : View(context) {
         private var items: List<String> = emptyList()
         private var cellWidth = 1
         private var cellHeight = 1
@@ -593,17 +728,19 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
-            textSize = TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_SP, if (big) 30f else 22f, context.resources.displayMetrics,
-            )
+            textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, textSp, context.resources.displayMetrics)
         }
         private val box = RectF()
+
+        /** Width that fits [value] with room around it. */
+        fun widthFor(value: String) = text.measureText(value).toInt() + context.dp(28)
 
         fun set(items: List<String>, selected: Int, cellWidth: Int, cellHeight: Int) {
             this.items = items
             this.cellWidth = cellWidth
             this.cellHeight = cellHeight
             this.selected = selected
+            invalidate()
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -626,7 +763,10 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
     }
 
     private companion object {
-        const val PRESSED = 0xFF3A4163.toInt()
+        const val PRESSED = 0xFF5A6492.toInt()
         const val BUBBLE = 0xFF343A58.toInt()
+
+        /** How long the swipe trace stays on screen after the finger lifts. */
+        const val TRACE_MS = 900L
     }
 }
