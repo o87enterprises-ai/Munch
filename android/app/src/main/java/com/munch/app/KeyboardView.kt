@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.util.SparseArray
 import android.util.TypedValue
 import android.view.MotionEvent
@@ -298,19 +299,28 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
     }
 
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
-        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        // The service's own configuration can lag behind a rotation, so also trust the real screen shape.
+        val metrics = resources.displayMetrics
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+            metrics.widthPixels > metrics.heightPixels
         val tall = rows.size > 4 // the number row adds a fifth row, so each row gives up a little height
         val rowHeight = context.dp(if (landscape) (if (tall) 36 else 44) else (if (tall) 48 else 54))
         setMeasuredDimension(MeasureSpec.getSize(widthSpec), rowHeight * rows.size)
+        Log.d(TAG, "measure: spec=${MeasureSpec.toString(widthSpec)} x ${MeasureSpec.toString(heightSpec)} " +
+            "landscape=$landscape rows=${rows.size} -> ${measuredWidth}x$measuredHeight")
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        Log.d(TAG, "size: ${oldw}x$oldh -> ${w}x$h")
         layoutKeys()
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
+        // Key positions are recomputed on every layout, so they can never be left at zero.
+        layoutKeys()
+        Log.d(TAG, "layout: changed=$changed ${right - left}x${bottom - top} shown=$isShown")
         // Keys at the screen edge were losing touches to the back gesture. Ask the system to leave this area alone.
         if (Build.VERSION.SDK_INT >= 29) {
             val h = bottom - top
@@ -340,6 +350,11 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
+        val first = rows.firstOrNull()?.keys?.firstOrNull()
+        if (first != null && first.right <= first.left && width > 0 && height > 0) {
+            Log.w(TAG, "draw: keys had no position (${width}x$height); laying out now")
+            layoutKeys()
+        }
         val lit = traceAlpha()
         for (row in rows) for (key in row.keys) drawKey(canvas, key, lit)
         if (lit > 0) {
@@ -763,6 +778,7 @@ class KeyboardView(context: Context, private val out: Output) : View(context) {
     }
 
     private companion object {
+        const val TAG = "MunchKB"
         const val PRESSED = 0xFF5A6492.toInt()
         const val BUBBLE = 0xFF343A58.toInt()
 

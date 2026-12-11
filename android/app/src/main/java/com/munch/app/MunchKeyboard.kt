@@ -2,6 +2,7 @@ package com.munch.app
 
 import android.annotation.SuppressLint
 import android.content.ClipboardManager
+import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.content.Intent
@@ -139,7 +140,12 @@ class MunchKeyboard : InputMethodService() {
             setBackgroundColor(BACKGROUND)
             setOnApplyWindowInsetsListener { view, insets ->
                 @Suppress("DEPRECATION")
-                view.setPadding(0, 0, 0, insets.systemWindowInsetBottom)
+                val raw = insets.systemWindowInsetBottom
+                // Only the navigation bar should lift the keys. A bar is never taller than this; anything bigger is the
+                // keyboard window's own height leaking in, and padding by it would squeeze the keys to nothing.
+                val pad = if (raw in 0..dp(80)) raw else 0
+                Log.d("MunchKB", "insets: bottom=$raw applied=$pad")
+                view.setPadding(0, 0, 0, pad)
                 insets
             }
         }
@@ -516,7 +522,18 @@ class MunchKeyboard : InputMethodService() {
     // --- predictions ---
 
     /** Always three fixed slots, so the bar is a steady part of the keyboard and never pops in and out. */
+    /** The key view must be on screen whenever the plain keyboard is the screen; if it ever is not, put it back. */
+    private fun keepKeysOnScreen() {
+        val view = keyboard ?: return
+        val plain = panel == null && !composing && !emojiOpen && activeTimer() == null
+        if (plain && body != null && view.parent == null) {
+            Log.w("MunchKB", "keys were detached; rendering again")
+            render()
+        }
+    }
+
     private fun refreshSuggestions() {
+        keepKeysOnScreen()
         val bar = suggestBar ?: return
         bar.removeAllViews()
         // Hidden only where suggestions must not exist (passwords, emails, URLs) or another panel owns the space.
